@@ -1,167 +1,193 @@
-import streamlit as st  # Import the Streamlit library for creating web applications
-import pandas as pd  # Import Pandas for data manipulation
-import pickle  # Import Pickle for loading saved models
-import numpy as np  # Import NumPy for numerical operations
-import os  # Import OS for interacting with the operating system
-from openai import OpenAI  # Import OpenAI for interacting with OpenAI's API
+import os
+import pickle
+
+import numpy as np
+import pandas as pd
+import streamlit as st
+import xgboost as xgb
+from openai import OpenAI
+
 from utils import create_gauge_chart, create_model_probability_chart
-import utils as ut
-import uuid
-import xgboost as xgb 
 
-# Get the Groq API key from environment variables
-groq_api_key = os.environ.get('GROQ_API_KEY')
 
-# Initialize OpenAI client using Groq API
-client = OpenAI(
-    base_url="https://api.groq.com/openai/v1",
-    api_key=groq_api_key
+st.set_page_config(
+    page_title="ChurnSignal | Customer Intelligence",
+    page_icon="📊",
+    layout="wide",
 )
 
-# Load the XGBoost model from the JSON file
-xgboost_model = xgb.Booster()
-xgboost_model.load_model('xgb_model.json')
+st.markdown(
+    """
+    <style>
+      .stApp { background: #f6f7f4; color: #17201d; }
+      .block-container { max-width: 1120px; padding-top: 2.2rem; padding-bottom: 3rem; }
+      [data-testid="stHeader"] { background: transparent; }
+      .hero {
+        padding: 2.4rem 2.5rem; margin-bottom: 1.4rem; border-radius: 24px;
+        color: white; background: linear-gradient(125deg, #123f35, #18745a);
+        box-shadow: 0 20px 45px rgba(18, 63, 53, .18);
+      }
+      .hero-label { font-size: .75rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; opacity: .72; }
+      .hero h1 { margin: .55rem 0 .6rem; font-size: clamp(2.3rem, 5vw, 4rem); line-height: 1; letter-spacing: -.045em; }
+      .hero p { max-width: 680px; margin: 0; color: rgba(255,255,255,.78); font-size: 1.05rem; line-height: 1.6; }
+      div[data-testid="stForm"] { padding: 1.5rem; border: 1px solid #dde4df; border-radius: 20px; background: white; box-shadow: 0 12px 35px rgba(35,54,46,.06); }
+      div[data-testid="stMetric"] { padding: 1rem; border: 1px solid #dde4df; border-radius: 14px; background: white; }
+      .section-kicker { color: #176b52; font-size: .73rem; font-weight: 800; letter-spacing: .11em; text-transform: uppercase; }
+      .hint { padding: 1rem 1.2rem; border-radius: 14px; background: #eaf5ef; color: #285648; font-size: .9rem; }
+      .stButton > button, .stFormSubmitButton > button { border-radius: 10px; border: 0; color: white; background: #176b52; font-weight: 700; }
+      .stButton > button:hover, .stFormSubmitButton > button:hover { color: white; background: #10513f; }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
-random_forest_model = pickle.load(open('rf_model.pkl', "rb"))
-knn_model = pickle.load(open('knn_model.pkl', "rb"))
 
-# Function to prepare input data for the machine learning models
+@st.cache_resource
+def load_models():
+    booster = xgb.Booster()
+    booster.load_model("xgb_model.json")
+    with open("rf_model.pkl", "rb") as model_file:
+        random_forest = pickle.load(model_file)
+    with open("knn_model.pkl", "rb") as model_file:
+        knn = pickle.load(model_file)
+    return booster, random_forest, knn
+
+
+@st.cache_data
+def load_customers():
+    return pd.read_csv("churn.csv")
+
+
 def prepare_input(credit_score, location, gender, age, tenure, balance, num_products, has_credit_card, is_active_member, estimated_salary):
-    input_dict = {
-        'CreditScore': credit_score,
-        'Age': age,
-        'Tenure': tenure,
-        'Balance': balance,
-        'NumOfProducts': num_products,
-        'HasCrCard': int(has_credit_card),
-        'IsActiveMember': int(is_active_member),
-        'EstimatedSalary': estimated_salary,
-        'Geography_France': 1 if location == "France" else 0,
-        'Geography_Germany': 1 if location == "Germany" else 0,
-        'Geography_Spain': 1 if location == "Spain" else 0,
-        'Gender_Male': 1 if gender == "Male" else 0,
-        'Gender_Female': 1 if gender == "Female" else 0
+    values = {
+        "CreditScore": credit_score,
+        "Age": age,
+        "Tenure": tenure,
+        "Balance": balance,
+        "NumOfProducts": num_products,
+        "HasCrCard": int(has_credit_card),
+        "IsActiveMember": int(is_active_member),
+        "EstimatedSalary": estimated_salary,
+        "Geography_France": int(location == "France"),
+        "Geography_Germany": int(location == "Germany"),
+        "Geography_Spain": int(location == "Spain"),
+        "Gender_Male": int(gender == "Male"),
+        "Gender_Female": int(gender == "Female"),
     }
-    input_df = pd.DataFrame([input_dict])
-    return input_df, input_dict
+    return pd.DataFrame([values]), values
 
-# Function to make predictions using the selected models
-def make_predictions(input_df, input_dict):
-    # Using Booster's predict method for XGBoost
-    xgboost_probability = xgboost_model.predict(xgb.DMatrix(input_df))[0]  
-    
+
+def predict(input_df):
+    booster, random_forest, knn = load_models()
     probabilities = {
-        'XGBoost': xgboost_probability,
-        'Random Forest': random_forest_model.predict_proba(input_df)[0][1],
-        'K-Nearest Neighbors': knn_model.predict_proba(input_df)[0][1]
+        "XGBoost": float(booster.predict(xgb.DMatrix(input_df))[0]),
+        "Random Forest": float(random_forest.predict_proba(input_df)[0][1]),
+        "K-Nearest Neighbors": float(knn.predict_proba(input_df)[0][1]),
     }
-
-    avg_probability = np.mean(list(probabilities.values()))
-
-    col1, col2 = st.columns(2)
-
-    with col1:
-        # Generate a truly unique key using uuid
-        unique_key_gauge = str(uuid.uuid4())
-        fig = ut.create_gauge_chart(avg_probability)
-        st.plotly_chart(fig, use_container_width=True, key=f"gauge_chart_{unique_key_gauge}")
-        st.write(f"The customer has a {avg_probability:.2%} probability of churning.")
-
-    with col2:
-        # Generate a truly unique key for the second chart
-        unique_key_probs = str(uuid.uuid4())
-        fig_probs = ut.create_model_probability_chart(probabilities)
-        st.plotly_chart(fig_probs, use_container_width=True, key=f"probability_chart_{unique_key_probs}")
-
-    return avg_probability, probabilities  # Return avg_probability and probabilities
+    return float(np.mean(list(probabilities.values()))), probabilities
 
 
-def generate_personalized_email(surname, probability):
-    email_body = f"""
-    Dear {surname},
+def local_explanation(probability, customer):
+    risk = "high" if probability >= 0.6 else "moderate" if probability >= 0.3 else "low"
+    signals = []
+    if customer["IsActiveMember"] == 0:
+        signals.append("the customer is not currently an active member")
+    if customer["Balance"] > 100_000:
+        signals.append("they maintain a relatively high account balance")
+    if customer["NumOfProducts"] == 1:
+        signals.append("they use only one bank product")
+    if customer["Age"] >= 50:
+        signals.append("their age segment shows elevated historical churn in this dataset")
+    detail = "; ".join(signals) if signals else "their profile does not contain an obvious single high-risk signal"
+    return f"This customer has a **{risk} churn risk**. The model estimates a **{probability:.1%} probability of churn**; {detail}. Consider a personalized check-in and a relevant retention offer before taking action."
 
-    We hope this message finds you well. At our bank, your satisfaction is our top priority, and we greatly value your relationship with us.
 
-    We understand that there are many options available when it comes to financial services, but we wanted to personally reach out and let you know how much we appreciate your continued trust in us. Whether it’s personalized financial advice, competitive rates, or exclusive benefits tailored to your needs, we are committed to offering you the best possible banking experience.
+def ai_explanation(probability, customer, surname):
+    api_key = os.getenv("GROQ_API_KEY")
+    if not api_key:
+        return local_explanation(probability, customer), False
 
-    To ensure we continue meeting your expectations, we invite you to explore our latest offerings, from enhanced digital services to a dedicated support team ready to assist with any concerns you might have.
-
-    If there’s anything we can do to improve your experience or if you have any questions, please don't hesitate to reach out. We’re here for you, and we’re confident we can continue to be your trusted financial partner for many years to come.
-
-    Thank you once again for being part of the bank family.
-
-    Best regards,
-    Your Personal Banking Team
-    """
-    return email_body
-
-# Function to explain the churn prediction using a language model
-def explain_prediction(probability, input_dict, surname):
-    prompt = f"""
-    You are an expert data scientist at a bank, where you specialize in interpreting and explaining predictions of machine learning models.
-
-    Your machine learning model has predicted that a customer named {surname} has a 
-    {round(probability * 100, 1)}% probability of churning, based on the information provided below.
-
-    Here is the customer's information:
-    {input_dict}
-    """
-    print("EXPLANATION PROMPT:", prompt)
-    raw_response = client.chat.completions.create(
-        model="llama-3.2-3b-preview",
-        messages=[
-            {
+    try:
+        client = OpenAI(base_url="https://api.groq.com/openai/v1", api_key=api_key, timeout=12.0)
+        response = client.chat.completions.create(
+            model="llama-3.1-8b-instant",
+            messages=[{
                 "role": "user",
-                "content": prompt
-            }
-        ]
-    )
-    return raw_response.choices[0].message.content
-
-# Set the title of the Streamlit application
-st.title("Customer Churn Prediction")
-
-# Load customer data from a CSV file
-df = pd.read_csv("churn.csv")
-
-# Create a dropdown menu to select a customer
-customers = [f"{row['CustomerId']} - {row['Surname']}" for _, row in df.iterrows()]
-selected_customer_option = st.selectbox("Select a customer", customers)
-
-# Extract customer ID and surname if a customer is selected
-if selected_customer_option:
-  selected_customer_id = int(selected_customer_option.split(" - ")[0])
-  selected_surname = selected_customer_option.split(" - ")[1]
-  selected_customer  = df.loc[df['CustomerId'] == selected_customer_id]
-
-# Create input fields for the customer data
-col1, col2 = st.columns(2)
-with col1:
-  credit_score = st.number_input("Credit Score", min_value=300, max_value=850, value=int(selected_customer['CreditScore'].iloc[0]))
-  location = st.selectbox("Location", ["Spain", "France", "Germany"], index=["Spain", "France", "Germany"].index(selected_customer['Geography'].iloc[0]))
-  gender = st.radio("Gender", ["Male", "Female"], index=0 if selected_customer['Gender'].iloc[0] == 'Male' else 1)
-  age = st.number_input("Age", min_value=18, max_value=100, value=int(selected_customer['Age'].iloc[0]))
-  tenure = st.number_input("Tenure (years)", min_value=0, max_value=50, value=int(selected_customer['Tenure'].iloc[0]))
-
-with col2:
-  balance = st.number_input("Balance", min_value=0.0, value=float(selected_customer['Balance'].iloc[0]))
-  num_products = st.number_input("Number of Products", min_value=1, max_value=10, value=int(selected_customer['NumOfProducts'].iloc[0]))
-  has_credit_card = st.checkbox("Has Credit Card", value=bool(selected_customer['HasCrCard'].iloc[0]))
-  is_active_member = st.checkbox("Is Active Member", value=bool(selected_customer['IsActiveMember'].iloc[0]))
-  estimated_salary = st.number_input("Estimated Salary", min_value=0.0, value=float(selected_customer['EstimatedSalary'].iloc[0]))
-
-# Prepare the input data based on user inputs
-input_df, input_dict = prepare_input(credit_score, location, gender, age, tenure, balance, num_products, has_credit_card, is_active_member, estimated_salary)
-
-# Make predictions using the selected models
-avg_probability, probabilities = make_predictions(input_df, input_dict)
-
-# Generate an explanation for the churn prediction
-explanation = explain_prediction(avg_probability, input_dict, selected_surname)
-
-# Display the explanation in the Streamlit app
-st.markdown("---")
-st.subheader("Explanation of Prediction")
-st.markdown(explanation)
+                "content": (
+                    "Explain this bank customer's churn prediction in three concise, "
+                    "non-technical bullet points and suggest one retention action. "
+                    f"Customer: {surname}. Probability: {probability:.1%}. Features: {customer}"
+                ),
+            }],
+        )
+        return response.choices[0].message.content, True
+    except Exception:
+        return local_explanation(probability, customer), False
 
 
+st.markdown(
+    """
+    <section class="hero">
+      <div class="hero-label">Customer intelligence · Machine learning</div>
+      <h1>Predict churn.<br>Protect relationships.</h1>
+      <p>Review a customer profile, compare three predictive models, and turn churn risk into a clear retention action.</p>
+    </section>
+    """,
+    unsafe_allow_html=True,
+)
+
+df = load_customers()
+customers = [f"{row['CustomerId']} — {row['Surname']}" for _, row in df.iterrows()]
+
+st.markdown('<div class="section-kicker">Customer profile</div>', unsafe_allow_html=True)
+selected_option = st.selectbox("Choose a customer to analyze", customers)
+selected_id = int(selected_option.split(" — ")[0])
+selected_surname = selected_option.split(" — ")[1]
+selected = df.loc[df["CustomerId"] == selected_id].iloc[0]
+
+with st.form("prediction_form"):
+    left, right = st.columns(2, gap="large")
+    with left:
+        credit_score = st.number_input("Credit score", 300, 850, int(selected["CreditScore"]))
+        location_options = ["Spain", "France", "Germany"]
+        location = st.selectbox("Location", location_options, index=location_options.index(selected["Geography"]))
+        gender_options = ["Male", "Female"]
+        gender = st.radio("Gender", gender_options, index=gender_options.index(selected["Gender"]), horizontal=True)
+        age = st.number_input("Age", 18, 100, int(selected["Age"]))
+        tenure = st.number_input("Tenure (years)", 0, 50, int(selected["Tenure"]))
+    with right:
+        balance = st.number_input("Balance", min_value=0.0, value=float(selected["Balance"]), format="%.2f")
+        num_products = st.number_input("Number of products", 1, 10, int(selected["NumOfProducts"]))
+        has_credit_card = st.checkbox("Has credit card", bool(selected["HasCrCard"]))
+        is_active_member = st.checkbox("Is active member", bool(selected["IsActiveMember"]))
+        estimated_salary = st.number_input("Estimated salary", min_value=0.0, value=float(selected["EstimatedSalary"]), format="%.2f")
+
+    submitted = st.form_submit_button("Analyze churn risk", use_container_width=True)
+
+if not submitted:
+    st.markdown('<div class="hint">Adjust the profile if needed, then select <strong>Analyze churn risk</strong>. No external API is called until you request an analysis.</div>', unsafe_allow_html=True)
+else:
+    input_df, input_values = prepare_input(credit_score, location, gender, age, tenure, balance, num_products, has_credit_card, is_active_member, estimated_salary)
+    with st.spinner("Comparing model predictions…"):
+        average_probability, model_probabilities = predict(input_df)
+
+    st.markdown("---")
+    st.markdown('<div class="section-kicker">Risk intelligence</div>', unsafe_allow_html=True)
+    metric_one, metric_two, metric_three = st.columns(3)
+    metric_one.metric("Average churn risk", f"{average_probability:.1%}")
+    metric_two.metric("Risk level", "High" if average_probability >= 0.6 else "Moderate" if average_probability >= 0.3 else "Low")
+    metric_three.metric("Models compared", len(model_probabilities))
+
+    chart_one, chart_two = st.columns(2, gap="large")
+    with chart_one:
+        st.plotly_chart(create_gauge_chart(average_probability), use_container_width=True)
+    with chart_two:
+        st.plotly_chart(create_model_probability_chart(model_probabilities), use_container_width=True)
+
+    explanation, used_ai = ai_explanation(average_probability, input_values, selected_surname)
+    st.subheader("What this means")
+    st.markdown(explanation)
+    if not used_ai:
+        st.caption("Generated locally because AI commentary is unavailable. The model prediction itself is unaffected.")
+
+    st.info("Predictions support retention planning and should not be used as the sole basis for decisions about a customer.")
