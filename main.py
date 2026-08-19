@@ -4,7 +4,6 @@ import pickle
 import numpy as np
 import pandas as pd
 import streamlit as st
-import xgboost as xgb
 from openai import OpenAI
 
 from utils import create_gauge_chart, create_model_probability_chart
@@ -44,6 +43,10 @@ st.markdown(
 
 @st.cache_resource
 def load_models():
+    # XGBoost is expensive to import on Render's free instances. Import it only
+    # after the user requests a prediction so Streamlit can bind its port first.
+    import xgboost as xgb
+
     booster = xgb.Booster()
     booster.load_model("xgb_model.json")
     with open("rf_model.pkl", "rb") as model_file:
@@ -78,6 +81,8 @@ def prepare_input(credit_score, location, gender, age, tenure, balance, num_prod
 
 
 def predict(input_df):
+    import xgboost as xgb
+
     booster, random_forest, knn = load_models()
     probabilities = {
         "XGBoost": float(booster.predict(xgb.DMatrix(input_df))[0]),
