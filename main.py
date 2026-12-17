@@ -1,13 +1,16 @@
 import os
-import pickle
 
-import numpy as np
 import pandas as pd
 import streamlit as st
+
 from openai import OpenAI
 
-from utils import create_gauge_chart, create_model_probability_chart
+from prediction import prepare_input, predict
 
+from utils import (
+    create_gauge_chart,
+    create_model_probability_chart
+)
 
 st.set_page_config(
     page_title="Customer Churn Prediction",
@@ -15,56 +18,9 @@ st.set_page_config(
     layout="wide",
 )
 
-@st.cache_resource
-def load_models():
-    # XGBoost is expensive to import on Render's free instances. Import it only
-    # after the user requests a prediction so Streamlit can bind its port first.
-    import xgboost as xgb
-
-    booster = xgb.Booster()
-    booster.load_model("xgb_model.json")
-    with open("rf_model.pkl", "rb") as model_file:
-        random_forest = pickle.load(model_file)
-    with open("knn_model.pkl", "rb") as model_file:
-        knn = pickle.load(model_file)
-    return booster, random_forest, knn
-
-
 @st.cache_data
 def load_customers():
     return pd.read_csv("churn.csv")
-
-
-def prepare_input(credit_score, location, gender, age, tenure, balance, num_products, has_credit_card, is_active_member, estimated_salary):
-    values = {
-        "CreditScore": credit_score,
-        "Age": age,
-        "Tenure": tenure,
-        "Balance": balance,
-        "NumOfProducts": num_products,
-        "HasCrCard": int(has_credit_card),
-        "IsActiveMember": int(is_active_member),
-        "EstimatedSalary": estimated_salary,
-        "Geography_France": int(location == "France"),
-        "Geography_Germany": int(location == "Germany"),
-        "Geography_Spain": int(location == "Spain"),
-        "Gender_Male": int(gender == "Male"),
-        "Gender_Female": int(gender == "Female"),
-    }
-    return pd.DataFrame([values]), values
-
-
-def predict(input_df):
-    import xgboost as xgb
-
-    booster, random_forest, knn = load_models()
-    probabilities = {
-        "XGBoost": float(booster.predict(xgb.DMatrix(input_df))[0]),
-        "Random Forest": float(random_forest.predict_proba(input_df)[0][1]),
-        "K-Nearest Neighbors": float(knn.predict_proba(input_df)[0][1]),
-    }
-    return float(np.mean(list(probabilities.values()))), probabilities
-
 
 def local_explanation(probability, customer):
     risk = "high" if probability >= 0.6 else "moderate" if probability >= 0.3 else "low"
